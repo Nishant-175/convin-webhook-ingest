@@ -48,3 +48,16 @@ func (c *Cache) Record(accountID string, durationSec int) {
 	s.CallCount++
 	s.TotalDurationSec += int64(durationSec)
 }
+
+// Seed loads a precomputed snapshot into the cache. Use this at startup to
+// warm the cache from the durable copy in Postgres so the stats endpoint
+// does not return zeros until the first webhook arrives.
+func (c *Cache) Seed(accountID string, callCount, totalDurationSec int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.m[accountID] = &AccountStats{
+		CallCount:        callCount,
+		TotalDurationSec: totalDurationSec,
+	}
+}

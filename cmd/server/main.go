@@ -39,7 +39,21 @@ func main() {
 	}
 	defer func() { _ = rdb.Close() }()
 
-	svc := ingest.New(st, stats.NewCache(), rdb, log)
+	cache := stats.NewCache()
+
+	// Warm the in-memory stats cache from the durable copy in Postgres so the
+	// stats endpoint returns correct numbers immediately after a restart.
+	allStats, err := st.AllAccountStats(ctx)
+	if err != nil {
+		log.Error("warm stats cache", "err", err)
+		os.Exit(1)
+	}
+	for accountID, s := range allStats {
+		cache.Seed(accountID, s.CallCount, s.TotalDurationSec)
+	}
+	log.Info("stats cache warmed", "accounts", len(allStats))
+
+	svc := ingest.New(st, cache, rdb, log)
 
 	// Retry recordings that were in-flight when the previous process died.
 	if err := svc.RecoverUnprocessed(ctx); err != nil {
