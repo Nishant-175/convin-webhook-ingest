@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -22,11 +23,19 @@ type Service struct {
 	cache *stats.Cache
 	rdb   *redis.Client
 	log   *slog.Logger
+	wg    sync.WaitGroup
 }
 
 // New builds a Service.
 func New(s *store.Store, c *stats.Cache, rdb *redis.Client, log *slog.Logger) *Service {
 	return &Service{store: s, cache: c, rdb: rdb, log: log}
+}
+
+// Close waits for all in-flight recording goroutines to finish.
+// Call this after the HTTP server has stopped accepting new requests
+// and before closing the database pool.
+func (s *Service) Close() {
+	s.wg.Wait()
 }
 
 // Stats returns the cached totals for an account.
@@ -65,10 +74,18 @@ func (s *Service) Ingest(ctx context.Context, evt Event) error {
 	s.cache.Record(rec.AccountID, rec.DurationSec)
 
 	// Recordings are slow to fetch, so that part does not block the provider.
+	// Use context.Background so the goroutine is not cancelled when the HTTP
+	// response is written.  The WaitGroup ensures graceful shutdown drains
+	// in-flight recording work before the database pool is closed.
 	if rec.RecordingURL != "" {
+		s.wg.Add(1)
 		go func() {
-			if err := s.processRecording(ctx, rec); err != nil {
-				// TODO: handle
+			defer s.wg.Done()
+			if err := s.processRecording(context.Background(), rec); err != nil {
+				s.log.Error("processRecording failed",
+					"call_id", rec.CallID,
+					"recording_url", rec.RecordingURL,
+					"err", err)
 			}
 		}()
 	}
