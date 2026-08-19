@@ -40,6 +40,13 @@ func main() {
 	defer func() { _ = rdb.Close() }()
 
 	svc := ingest.New(st, stats.NewCache(), rdb, log)
+
+	// Retry recordings that were in-flight when the previous process died.
+	if err := svc.RecoverUnprocessed(ctx); err != nil {
+		log.Error("startup recovery", "err", err)
+		os.Exit(1)
+	}
+
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: httpapi.NewRouter(svc, log)}
 
 	go func() {

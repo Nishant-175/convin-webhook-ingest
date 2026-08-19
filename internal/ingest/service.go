@@ -43,6 +43,37 @@ func (s *Service) Stats(accountID string) stats.AccountStats {
 	return s.cache.Get(accountID)
 }
 
+// RecoverUnprocessed queries for calls whose recording was never processed
+// (e.g. because the previous process was killed mid-flight) and kicks off
+// asynchronous processing for each.  Call this once at startup, after the
+// database is available but before the HTTP server begins accepting traffic.
+func (s *Service) RecoverUnprocessed(ctx context.Context) error {
+	pending, err := s.store.UnprocessedRecordings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range pending {
+		s.log.Info("recovering unprocessed recording",
+			"call_id", c.CallID,
+			"recording_url", c.RecordingURL)
+		rec := store.Event{CallID: c.CallID, RecordingURL: c.RecordingURL}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			if err := s.processRecording(context.Background(), rec); err != nil {
+				s.log.Error("processRecording recovery failed",
+					"call_id", rec.CallID,
+					"recording_url", rec.RecordingURL,
+					"err", err)
+			}
+		}()
+	}
+	if len(pending) > 0 {
+		s.log.Info("startup recovery launched", "count", len(pending))
+	}
+	return nil
+}
+
 // Ingest stores a delivery and kicks off processing. Processing runs
 // asynchronously so the provider gets a fast acknowledgement.
 func (s *Service) Ingest(ctx context.Context, evt Event) error {

@@ -103,6 +103,37 @@ func (s *Store) MarkRecordingProcessed(ctx context.Context, callID string) error
 	return err
 }
 
+// UnprocessedCall identifies a call whose recording has not been processed.
+type UnprocessedCall struct {
+	CallID       string
+	RecordingURL string
+}
+
+// UnprocessedRecordings returns calls that have a recording URL but have not
+// been marked as processed.  Used at startup to recover in-flight work that
+// was lost when the previous process terminated.
+func (s *Store) UnprocessedRecordings(ctx context.Context) ([]UnprocessedCall, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT call_id, recording_url FROM calls
+		 WHERE recording_url IS NOT NULL
+		   AND recording_url != ''
+		   AND recording_processed = FALSE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []UnprocessedCall
+	for rows.Next() {
+		var c UnprocessedCall
+		if err := rows.Scan(&c.CallID, &c.RecordingURL); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // IncrementAccountStats folds one completed call into the durable aggregate.
 func (s *Store) IncrementAccountStats(ctx context.Context, accountID string, durationSec int) error {
 	_, err := s.pool.Exec(ctx,
